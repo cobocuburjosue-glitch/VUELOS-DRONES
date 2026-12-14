@@ -931,6 +931,7 @@ html[data-tema="oscuro"] #reporte .hoja .rp{color:#a93224}html[data-tema="oscuro
     <label class="r-chk"><input type="checkbox" id="rConFotos" checked> Incluir fotos</label>
     <button class="btn prim" type="button" id="btnGenerarRep">Generar reporte</button>
     <button class="btn" type="button" id="btnImprimir">Imprimir o guardar PDF</button>
+    <button class="btn" type="button" id="btnExcelRep">Descargar Excel (cálculos)</button>
     <button class="btn" type="button" id="btnCerrarRep">Cerrar</button>
     <span class="ayuda" id="rFotosEstado"></span>
     <span class="ayuda">En la ventana de impresión elige “Guardar como PDF”. En el teléfono también funciona.</span>
@@ -2439,6 +2440,135 @@ document.getElementById('btnImprimir').onclick = () => {
   const antes = document.title; document.title = t;   // nombre del PDF al guardar
   window.print();
   setTimeout(() => { document.title = antes; }, 1000);
+};
+/* ============ Excel del reporte: cada vuelo con sus fórmulas ============ */
+function cargarExcelJS(){
+  if (window.ExcelJS) return Promise.resolve();
+  return new Promise((ok, mal) => { const sc = document.createElement('script');
+    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js';
+    sc.onload = () => ok(); sc.onerror = () => mal(new Error('No se pudo cargar el generador de Excel (revisa el internet).')); document.head.appendChild(sc); });
+}
+function bajarBuffer(buf, nombre){
+  const tipo = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', u8 = new Uint8Array(buf);
+  if (window.AppAndroid){
+    let bin = ''; for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    AppAndroid.guardarArchivo(btoa(bin), nombre, tipo); return;
+  }
+  const url = URL.createObjectURL(new Blob([u8], { type:tipo })), a = document.createElement('a');
+  a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+async function excelReporte(desde, hasta){
+  await cargarExcelJS();
+  const lista = todos().filter(v => v.fecha >= desde && v.fecha <= hasta && plantillasRep.has(v.plantilla))
+    .sort((a, b) => (a.fecha + a.ini).localeCompare(b.fecha + b.ini) || String(a.drone).localeCompare(String(b.drone), 'es', { numeric:true }));
+  if (!lista.length) throw new Error('No hay vuelos en esas fechas y plantillas.');
+  const tol = (S.cfg.tol ?? 5) / 100, VERDE = 'FF2E7D32', CLARO = 'FFE8F5E9', ROJO = 'FFFDE2E1', AZUL = 'FF0B3D91';
+  const fechaD = f => new Date(Date.UTC(+f.slice(0,4), +f.slice(5,7) - 1, +f.slice(8,10)));
+  const wb = new ExcelJS.Workbook(); wb.creator = 'Vuelos de drones — Malezas y Madurantes'; wb.created = new Date();
+  const cab = (ws, cols, xs) => {
+    ws.columns = cols.map(c => ({ header:c[0], key:c[1], width:c[2] || 12, style:c[3] ? { numFmt:c[3] } : {} }));
+    const h = ws.getRow(1); h.height = 34;
+    h.eachCell(c => { c.font = { bold:true, color:{ argb:'FFFFFFFF' } }; c.fill = { type:'pattern', pattern:'solid', fgColor:{ argb:VERDE } };
+      c.alignment = { vertical:'middle', horizontal:'center', wrapText:true }; });
+    ws.views = [{ state:'frozen', ySplit:1, xSplit:xs || 0 }];
+  };
+  const semaforo = (ws, ref, ok, bad) => ws.addConditionalFormatting({ ref, rules:[
+    { type:'containsText', operator:'containsText', text:ok, priority:1, style:{ fill:{ type:'pattern', pattern:'solid', bgColor:{ argb:CLARO } }, font:{ color:{ argb:'FF1B5E20' }, bold:true } } },
+    { type:'containsText', operator:'containsText', text:bad, priority:2, style:{ fill:{ type:'pattern', pattern:'solid', bgColor:{ argb:ROJO } }, font:{ color:{ argb:'FFB3261E' }, bold:true } } }]});
+  const F = f => ({ formula:f });
+  const pct = '+0.00%;-0.00%;0.00%';
+
+  const wr = wb.addWorksheet('Resumen', { properties:{ tabColor:{ argb:VERDE } } });
+  /* ---- Vuelos ---- */
+  const wv = wb.addWorksheet('Vuelos');
+  cab(wv, [['Fecha','fecha',11,'dd/mm/yyyy'],['Hora inicio','ini',9],['Drone','drone',10],['Piloto','pil',16],['Plantilla','plant',22],['Lote','lote',11],['Supervisor','sup',16],
+    ['Tipo de dosis','tipo',13],['L/ha teórico (plantilla)','tasa',11,'0.00'],['Tasa variable mín. (L/ha)','tvmin',11,'0.00'],['Tasa variable máx. (L/ha)','tvmax',11,'0.00'],
+    ['Área (ha)','area',10,'0.0000'],['Litros reales','lit',10,'0.00'],['Tolerancia (±)','tol',10,'0%'],
+    ['L/ha real (real aplicado)','real',11,'0.00'],['L/ha meta','meta',10,'0.00'],['Litros teóricos','teo',10,'0.00'],['Litros dif','dif',10,'0.00'],
+    ['Porcentaje de var (sobre litros reales)','pv',13,pct],['Var real aplicado','vr',11,pct],['Estado','est',13],['Justificación','just',26],['ID vuelo','id',14]], 3);
+  lista.forEach((v, k) => { const i = k + 2, tv = esTV(v), r = calc(v);
+    wv.addRow({ fecha:fechaD(v.fecha), ini:String(v.ini || '').slice(0,8), drone:v.drone, pil:v.piloto || '', plant:v.plantilla, lote:v.lote || '', sup:v.sup || '',
+      tipo:tv ? 'Tasa variable' : (v.tasa ? 'Dosis fija' : 'Sin plantilla'), tasa:tv ? null : (v.tasa ?? null), tvmin:tv ? v.tvMin : null, tvmax:tv ? v.tvMax : null,
+      area:v.area, lit:v.litros, tol,
+      real:F(`IF(L${i}>0,M${i}/L${i},"")`),
+      meta:F(`IF(H${i}="Tasa variable",MIN(MAX(O${i},J${i}),K${i}),IF(I${i}>0,I${i},""))`),
+      teo:F(`IF(P${i}="","",L${i}*P${i})`), dif:F(`IF(Q${i}="","",M${i}-Q${i})`),
+      pv:F(`IF(OR(R${i}="",M${i}=0),"",R${i}/M${i})`), vr:F(`IF(OR(P${i}="",O${i}=""),"",(O${i}-P${i})/P${i})`),
+      est:F(`IF(T${i}="","SIN PLANTILLA",IF(ABS(T${i})<=N${i},"BUENO","JUSTIFICAR"))`),
+      just:r.estado === BUENO ? '' : (r.justTexto || ''), id:v.id || '' });
+  });
+  const nv = lista.length + 1;
+  wv.autoFilter = { from:'A1', to:'W1' }; semaforo(wv, `U2:U${nv}`, 'BUENO', 'JUSTIFICAR');
+  ['O','P','Q','R','S','T','U'].forEach(L => wv.getColumn(L).font = { color:{ argb:AZUL } });
+  wv.addConditionalFormatting({ ref:`T2:T${nv}`, rules:[{ type:'expression', formulae:[`AND(ISNUMBER(T2),ABS(T2)>N2)`], priority:1, style:{ font:{ color:{ argb:'FFB3261E' }, bold:true } } }] });
+
+  const rg = L => `Vuelos!$${L}$2:$${L}$${nv}`;
+  const resumen = (nombre, titulo, col, valores, fmtClave) => {
+    const ws = wb.addWorksheet(nombre);
+    cab(ws, [[titulo,'k',fmtClave ? 11 : 22, fmtClave || undefined],['Vuelos','n',9,'0'],['Bueno','b',9,'0'],['Justificar','j',10,'0'],['% Bueno','pb',9,'0.0%'],
+      ['Área (ha)','a',10,'0.00'],['Litros reales','lr',11,'0.00'],['Litros teóricos','lt',11,'0.00'],['Litros dif','ld',10,'0.00'],
+      ['Var total (real vs teórico)','vt',12,pct],['L/ha real promedio','lh',11,'0.00'],['L/ha meta promedio','lm',11,'0.00']], 1);
+    valores.forEach((x, k) => { const i = k + 2, c = `${rg(col)},A${i}`;
+      ws.addRow({ k:x, n:F(`COUNTIFS(${c})`), b:F(`COUNTIFS(${c},${rg('U')},"BUENO")`), j:F(`COUNTIFS(${c},${rg('U')},"JUSTIFICAR")`),
+        pb:F(`IF(B${i}=0,"",C${i}/B${i})`), a:F(`SUMIFS(${rg('L')},${c})`), lr:F(`SUMIFS(${rg('M')},${c})`), lt:F(`SUMIFS(${rg('Q')},${c})`),
+        ld:F(`G${i}-H${i}`), vt:F(`IF(H${i}=0,"",(G${i}-H${i})/H${i})`), lh:F(`IF(F${i}=0,"",G${i}/F${i})`), lm:F(`IF(F${i}=0,"",H${i}/F${i})`) }); });
+    const n = valores.length + 1;
+    ws.addConditionalFormatting({ ref:`J2:J${n}`, rules:[{ type:'expression', formulae:[`AND(ISNUMBER(J2),ABS(J2)>${tol})`], priority:1, style:{ font:{ color:{ argb:'FFB3261E' }, bold:true } } }] });
+    return ws;
+  };
+  const orden = (a, b) => String(a).localeCompare(String(b), 'es', { numeric:true });
+  resumen('Por drone', 'Drone', 'C', [...new Set(lista.map(v => v.drone))].sort(orden));
+  resumen('Por plantilla', 'Plantilla', 'E', [...new Set(lista.map(v => v.plantilla))].sort(orden));
+  resumen('Por día', 'Fecha', 'A', [...new Set(lista.map(v => v.fecha))].sort().map(fechaD), 'dd/mm/yyyy');
+
+  /* ---- Resumen ---- */
+  wr.columns = [{ width:36 }, { width:20 }, { width:64 }];
+  wr.addRow(['Vuelos de drones — datos y cálculos']).font = { bold:true, size:16, color:{ argb:VERDE } };
+  wr.addRow([`Período: ${desde.split('-').reverse().join('/')} al ${hasta.split('-').reverse().join('/')} · plantillas: ${[...plantillasRep].join(', ')}`]).font = { color:{ argb:'FF56635A' } };
+  wr.addRow([`Generado el ${new Date().toLocaleDateString('es-GT')} por ${(S.ses && S.ses.nombre) || ''} · Creado por Cobo Cubur`]).font = { color:{ argb:'FF56635A' } };
+  wr.addRow([]);
+  const sub = t => { const r = wr.addRow([t]); r.font = { bold:true, size:12, color:{ argb:'FFFFFFFF' } }; [1,2,3].forEach(c => r.getCell(c).fill = { type:'pattern', pattern:'solid', fgColor:{ argb:VERDE } }); };
+  const tot = (t, f, fmt, nota) => { const r = wr.addRow([t, { formula:f }, nota || '']); if (fmt) r.getCell(2).numFmt = fmt; r.getCell(2).font = { bold:true, color:{ argb:AZUL } }; r.getCell(2).alignment = { horizontal:'center' }; };
+  sub('Totales (fórmulas sobre la hoja Vuelos)');
+  tot('Vuelos', `COUNTA(${rg('C')})`, '0');                                         // B6
+  tot('Bueno (dentro del rango)', `COUNTIF(${rg('U')},"BUENO")`, '0');               // B7
+  tot('Justificar', `COUNTIF(${rg('U')},"JUSTIFICAR")`, '0');                       // B8
+  tot('% Bueno', 'IF(B6=0,0,B7/B6)', '0.0%');
+  tot('Área total (ha)', `SUM(${rg('L')})`, '0.00');                                // B10
+  tot('Litros reales', `SUM(${rg('M')})`, '0.00');                                  // B11
+  tot('Litros teóricos', `SUM(${rg('Q')})`, '0.00');                                // B12
+  tot('Litros dif', 'B11-B12', '0.00', 'Positivo = se aplicó de más; negativo = de menos.');
+  tot('Var total (real vs teórico)', 'IF(B12=0,0,(B11-B12)/B12)', pct);
+  tot('Tolerancia usada', `${tol}`, '0%', 'La de Ajustes del dashboard.');
+  wr.addRow([]);
+  sub('Cómo se calculó cada columna (hoja Vuelos, fila 2)');
+  const h2 = wr.addRow(['Columna', 'Fórmula de Excel', 'Qué significa']); h2.font = { bold:true };
+  [['O · L/ha real (real aplicado)', '=M2/L2', 'Litros reales ÷ área del vuelo'],
+   ['P · L/ha meta (dosis fija)', '=I2', 'El L/ha de la plantilla'],
+   ['P · L/ha meta (tasa variable)', '=MIN(MAX(O2,J2),K2)', 'El L/ha real recortado al rango mínimo–máximo: si quedó dentro, la meta es el mismo real'],
+   ['Q · Litros teóricos', '=L2*P2', 'Área × L/ha meta'],
+   ['R · Litros dif', '=M2-Q2', 'Litros reales − teóricos'],
+   ['S · Porcentaje de var', '=R2/M2', 'Diferencia en litros ÷ litros reales (igual que la hoja BOCETO)'],
+   ['T · Var real aplicado', '=(O2-P2)/P2', 'Cuánto se alejó el L/ha real de la meta'],
+   ['U · Estado', '=IF(ABS(T2)<=N2,"BUENO","JUSTIFICAR")', 'Bueno si la variación real está dentro de la tolerancia'],
+   ['Por drone / plantilla / día', '=COUNTIFS, SUMIFS', 'Cuentan y suman los vuelos de la hoja Vuelos; Var total = (litros reales − teóricos) ÷ teóricos']]
+   .forEach(x => { const r = wr.addRow(x); r.getCell(2).font = { name:'Consolas', color:{ argb:AZUL } }; r.alignment = { wrapText:true, vertical:'top' }; });
+  wr.addRow([]);
+  wr.addRow(['Las celdas en azul son fórmulas: si cambias el área o los litros de un vuelo, todo se recalcula solo.']).font = { italic:true, color:{ argb:'FF56635A' } };
+
+  wb.calcProperties.fullCalcOnLoad = true;
+  bajarBuffer(await wb.xlsx.writeBuffer(), `Vuelos_drones_${desde}_a_${hasta}.xlsx`);
+  return lista.length;
+}
+document.getElementById('btnExcelRep').onclick = async () => {
+  let desde = document.getElementById('rDesde').value, hasta = document.getElementById('rHasta').value;
+  if (!desde || !hasta){ aviso('Elige las fechas Desde y Hasta.'); return; }
+  if (desde > hasta) [desde, hasta] = [hasta, desde];
+  if (!plantillasRep.size){ aviso('Marca al menos una plantilla.'); return; }
+  const b = document.getElementById('btnExcelRep'); b.disabled = true; b.textContent = 'Armando Excel…';
+  try{ const n = await excelReporte(desde, hasta); aviso(`Excel listo: ${n} vuelos con sus fórmulas.`); }
+  catch(e){ aviso(e.message); }
+  b.disabled = false; b.textContent = 'Descargar Excel (cálculos)';
 };
 document.getElementById('btnCerrarRep').onclick = () => { document.getElementById('reporte').classList.add('oculto'); document.body.classList.remove('con-reporte'); };
 
