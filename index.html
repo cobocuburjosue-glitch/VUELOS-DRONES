@@ -944,7 +944,7 @@ const URL_SCRIPT = 'https://script.google.com/macros/s/AKfycbzxXuyjqShlBHQUKPWyX
 
 /* Reglas por usuario: MCORADO ve siempre las fotos (conclusiones por foto) y solo las plantillas de madurante */
 const REGLAS_USUARIO = {
-  MCORADO: { fotos:true, soloMadurante:true }
+  MCORADO: { fotos:true, soloMadurante:true, reportes:true }
 };
 function reglaUsuario(){
   if (!S.ses || esAdmin()) return {};
@@ -1071,6 +1071,7 @@ function cerrarSesion(msg){
 }
 function entrarApp(){
   document.body.classList.toggle('lector', !esAdmin());
+  document.getElementById('btnReporte').classList.toggle('solo-admin', !reglaUsuario().reportes);
   document.getElementById('quien').textContent = esAdmin() ? `${S.ses.nombre} · administrador` : S.ses.nombre;
   document.getElementById('login').classList.add('oculto');
   document.getElementById('app').classList.remove('oculto');
